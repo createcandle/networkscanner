@@ -1,45 +1,12 @@
 #!/bin/bash -e
+# Runs the central package.sh from https://github.com/createcandle/addon-releaser
+# To customize this addon, add a package.conf file instead of editing this one.
+cd "$(dirname "$0")"
 
-version=$(grep '"version"' manifest.json | cut -d: -f2 | cut -d\" -f2)
-
-# Setup environment for building inside Dockerized toolchain
-[ $(id -u) = 0 ] && umask 0
-
-# Clean up from previous releases
-rm -rf *.tgz *.sha256sum package SHA256SUMS
-
-if [ -z "${ADDON_ARCH}" ]; then
-  TARFILE_SUFFIX=
-else
-  PYTHON_VERSION="$(python3 --version 2>&1 | cut -d' ' -f2 | cut -d. -f 1-2)"
-  TARFILE_SUFFIX="-${ADDON_ARCH}-v${PYTHON_VERSION}"
+if [ -z "$CANDLE_PACKAGE_SCRIPT" ]; then
+  # Not started by the release workflow, so download the latest version
+  CANDLE_PACKAGE_SCRIPT="$(mktemp)"
+  curl -fsSL https://raw.githubusercontent.com/createcandle/addon-releaser/main/package.sh -o "$CANDLE_PACKAGE_SCRIPT"
 fi
 
-# Prep new package
-mkdir -p lib package
-
-# Pull down Python dependencies
-pip3 install -r requirements.txt -t lib --no-binary :all: --prefix ""  --no-cache-dir --upgrade
-
-#wget  --retry-connrefused --waitretry=10 --read-timeout=20 --timeout=15 -t 5 -O oui.csv http://standards-oui.ieee.org/oui/oui.csv
-
-# Put package together
-cp -r pkg LICENSE manifest.json *.py oui.csv js images views css README.md lib package/
-find package -type f -name '*.pyc' -delete
-find package -type f -name '._*' -delete
-find package -type d -empty -delete
-rm -rf package/pkg/pycache
-
-echo "generating checksums"
-cd package
-find . -type f \! -name SHA256SUMS -exec shasum --algorithm 256 {} \; >> SHA256SUMS
-cd -
-
-# Make the tarball
-echo "creating archive"
-TARFILE="networkscanner-${version}${TARFILE_SUFFIX}.tgz"
-tar czf ${TARFILE} package
-
-echo "creating shasums"
-shasum --algorithm 256 ${TARFILE} > ${TARFILE}.sha256sum
-cat ${TARFILE}.sha256sum
+exec bash "$CANDLE_PACKAGE_SCRIPT" "$@"
