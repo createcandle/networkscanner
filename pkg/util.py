@@ -76,13 +76,10 @@ def extract_ip(line):
 
 # Only gets the first IP6 address
 def extract_ip6(line):
-    ip6_addresses = re.findall(r'(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}|::(?:[0-9a-fA-F]{1,4}:){0,6}[0-9a-fA-F]{1,4}|[0-9a-fA-F]{1,4}::(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4}', str(line))
-    if len(ip6_addresses):
-        if valid_ip6(str(ip6_addresses[0])):
-            return str(ip6_addresses[0])
-        elif len(ip6_addresses[0]) and valid_ip6(str(ip_addresses[0][0])):
-            #print("extract_ip6: two layers deep")
-            return str(ip6_addresses[0][0])
+    # Look at every part of the line that could be an IPv6 address, and return the first valid one
+    for possible_ip6 in re.findall(r'[0-9a-fA-F:]*:[0-9a-fA-F:]*', str(line)):
+        if len(possible_ip6) > 2 and valid_ip6(possible_ip6):
+            return possible_ip6
     return None
 
 
@@ -130,7 +127,7 @@ def valid_any_ip(value):
 def extract_mac(line):
     if isinstance(line,str):
         #p = re.compile(r'(?:[0-9a-fA-F]:?){12}')
-        p = re.compile(r'((([a-zA-z0-9]{2}[-:]){5}([a-zA-z0-9]{2}))|(([a-zA-z0-9]{2}:){5}([a-zA-z0-9]{2})))')
+        p = re.compile(r'((([a-fA-F0-9]{2}[-:]){5}([a-fA-F0-9]{2}))|(([a-fA-F0-9]{2}:){5}([a-fA-F0-9]{2})))')
         # from https://stackoverflow.com/questions/4260467/what-is-a-regular-expression-for-a-mac-address
         macs = re.findall(p, str(line))
         if macs and len(macs):
@@ -142,9 +139,12 @@ def extract_mac(line):
 
 def valid_mac(mac):
     if isinstance(mac,str):
-        return mac.count(':') == 5 and \
-            all(0 <= int(num, 16) < 256 for num in mac.rstrip().split(':')) and \
-            not all(int(num, 16) == 255 for num in mac.rstrip().split(':'))
+        try:
+            return mac.count(':') == 5 and \
+                all(0 <= int(num, 16) < 256 for num in mac.rstrip().split(':')) and \
+                not all(int(num, 16) == 255 for num in mac.rstrip().split(':'))
+        except ValueError:
+            return False
     else:
         return False
 
@@ -267,7 +267,7 @@ def get_vendor_old(mac, oui_file=OUI_FILE):
     #vendor_alt = result.stdout.split('\n')[0]
     #print("VENDOR_ALT FROM GREP: " + str(vendor_alt))
 
-    with open(os.path.join(__location__, oui_file)) as file:
+    with open(os.path.join(__location__, oui_file), encoding='utf-8', errors='replace') as file:
         #mac_half = mac_clean[0:6]
         #mac_half_upper = mac_half.upper()
         while True:

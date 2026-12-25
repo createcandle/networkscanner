@@ -137,6 +137,7 @@ class NetworkScannerAdapter(Adapter):
         
         self.data_dir_path = os.path.join(self.user_profile['dataDir'], self.addon_name)
         self.persistence_file_path = os.path.join(self.data_dir_path,'persistence.json')
+        os.makedirs(self.data_dir_path, exist_ok=True)
         
         # Matter thread
         self.thread_ip_addresses = {}
@@ -167,11 +168,16 @@ class NetworkScannerAdapter(Adapter):
             os.system('cp ' + str(self.backup_oui_file_path) + ' ' + self.oui_file_path)
         
         
-        self.mac_vendor_csv = None
+        # Remember which vendor belongs to the first half of a mac address
+        self.mac_vendor_lookup = {}
         if os.path.exists(self.oui_file_path):
-            self.mac_csv = open(self.oui_file_path, 'r')
-            if self.mac_csv:
-                self.mac_vendor_csv = csv.reader(self.mac_csv)
+            try:
+                with open(self.oui_file_path, 'r', encoding='utf-8', errors='replace', newline='') as mac_csv:
+                    for row in csv.reader(mac_csv):
+                        if len(row) > 2:
+                            self.mac_vendor_lookup[row[1].upper()] = row[2]
+            except Exception as ex:
+                print("Error loading mac vendor list: " + str(ex))
         
         self.should_save = False
         
@@ -226,6 +232,7 @@ class NetworkScannerAdapter(Adapter):
                 if not 'mac' in self.previously_found[_id]:
                     print("ERROR, deleting previously_found device that did not have mac address: ", json.dumps(self.previously_found[_id],indent=4))
                     del self.previously_found[_id]
+                    continue
                 
                 if 'data-collection' in self.previously_found[_id]:
                     self.previously_found[_id]['data_collection'] = bool(self.previously_found[_id]['data-collection'])
@@ -382,7 +389,7 @@ class NetworkScannerAdapter(Adapter):
                             if self.DEBUG:
                                 print("This addon does not understand '" + str(potential_ip) + "' as a valid IP address. Go to the add-on settings page to fix this. For now, the addon will try to detect and use the system's IP address as a base instead.")
                         
-                except exception as ex:
+                except Exception as ex:
                     print("Error handling Target IP setting: " + str(ex))
             else:
                 if self.DEBUG:
@@ -412,7 +419,7 @@ class NetworkScannerAdapter(Adapter):
 
             if 'Addresses to not arping' in config:
                 try:
-                    self.devices_excluding_arping = str(config['Devices excluding arping'])  
+                    self.devices_excluding_arping = str(config['Addresses to not arping'])  
                     if self.DEBUG:
                         print("Devices excluding ARPing from settings: " + str(self.devices_excluding_arping))
                 except:
@@ -453,6 +460,8 @@ class NetworkScannerAdapter(Adapter):
                         self.should_quick_scan = False
                         self.quick_scan()
                 
+                if self.tcpdump == None and self.running:
+                    self.tcpdump_listener() # it stopped, so try to start it again
                 mdns_emitters = []
                 mdns_hostname_lookup = {}
                 if self.DEBUG:
@@ -470,7 +479,9 @@ class NetworkScannerAdapter(Adapter):
                             source_ip = split_message[0].split()[-1]
                             if isinstance(source_ip,str):
                                 source_ip = extract_ip(source_ip)
-                        
+                            elif self.DEBUG:
+                                print("\nclock debug:  potential source_ip is not a string?: ", type(source_ip))
+
 
                             if self.DEBUG:
                                 print("\nclock debug:  potential source_ip from tcpdump message: ", source_ip, message)
@@ -515,7 +526,7 @@ class NetworkScannerAdapter(Adapter):
                                         if self.DEBUG:
                                             print("Pinging Candle controller that was not in the spotted_candle_hostnames dict yet failed: ", hostname, ", with response status code: ", ping_response.status_code);
 
-                                elif slow_counter == 2:
+                                elif slow_counter % 5 == 2:
                                     ping_response = requests.get('http://' + str(hostname) + '.local/ping', timeout=4)
                                     if ping_response.status_code >= 200 and ping_response.status_code <= 204:
                                         if self.DEBUG:
@@ -556,8 +567,8 @@ class NetworkScannerAdapter(Adapter):
                                 mdns_hostname_lookup[ip_address] = current_own_hostname
                                 mdns_hostname_lookup[current_own_hostname] = ip_address
                     
-                    slow_counter == 16
-                    self.should_save = True
+                        slow_counter = 16
+                        self.should_save = True
                 
                 previously_found_keys = list(self.previously_found.keys())
                 
@@ -578,7 +589,7 @@ class NetworkScannerAdapter(Adapter):
                 # TODO: Not optimal to have to update both these sources of truth this way
                 # TODO: also validate against MAC from arp -a?
                 for _id in previously_found_keys:
-                    if 'ip' in self.previously_found[_id]:
+                    if _id in self.previously_found and 'ip' in self.previously_found[_id]:
                         if str(self.previously_found[_id]['ip']) in mdns_hostname_lookup:
                             if self.DEBUG:
                                 print("previously_found ip was in mdns_hostname_lookup: ", str(self.previously_found[_id]['ip']), " -> ", mdns_hostname_lookup[str(self.previously_found[_id]['ip'])])
@@ -611,8 +622,10 @@ class NetworkScannerAdapter(Adapter):
                             
                             if self.DEBUG:
                                 print("updating/setting hostname in self.previously_found to: ", mdns_hostname_lookup[str(self.previously_found[_id]['ip'])])
-                            self.previously_found[_id]['hostname'] = mdns_hostname_lookup[str(self.previously_found[_id]['ip'])].lower()
-                            self.should_save = True
+                            fresh_hostname = mdns_hostname_lookup[str(self.previously_found[_id]['ip'])].lower()
+                            if self.previously_found[_id].get('hostname') != fresh_hostname:
+                                self.previously_found[_id]['hostname'] = fresh_hostname
+                                self.should_save = True
                                 
                                         
                 
@@ -657,7 +670,7 @@ class NetworkScannerAdapter(Adapter):
                                     self.previously_found[_id]['last_seen'] = None
                                     
                                     if 'recently1' in self.devices[_id].properties.keys():
-                                        if 'value' in self.devices[_id].properties["recently1"] and self.devices[_id].properties["recently1"].value == None:
+                                        if self.devices[_id].properties["recently1"].value == None:
                                             pass
                                         else:
                                             self.devices[_id].properties["recently1"].update(None)
@@ -678,11 +691,11 @@ class NetworkScannerAdapter(Adapter):
                             # No need to ping because it was broadcasting during the past minute
                             if str(self.previously_found[_id]['ip']) in mdns_emitters:
                                 self.previously_found[_id]['last_seen'] = time.time()
+                                self.not_seen_since[_id] = None
                                 if self.DEBUG:
                                     print("clock: skipping pinging of " + str(self.previously_found[_id]['ip']) + " because it's emitting mDNS messages")
-                                self.should_save = True
                             
-                            elif self.nmap_installed:
+                            elif self.nmap_installed and self.may_arping(_id):
                                 time.sleep(1)
                                 nmap_ping_output = str(run_command('sudo nmap -sn -PP ' + str(self.previously_found[_id]['ip'])))
                                 #nmap_ping_output = str(run_command('sudo nmap -sn -PR ' + str(self.previously_found[_id]['ip'])))
@@ -690,6 +703,7 @@ class NetworkScannerAdapter(Adapter):
                                     print("clock -> ip, nmap_ping_output: ", self.previously_found[_id]['ip'], nmap_ping_output)
                                 if 'Host is up' in nmap_ping_output:
                                     self.previously_found[_id]['last_seen'] = time.time()
+                                    self.not_seen_since[_id] = None
                                     for line in nmap_ping_output.splitlines():
                                         if 'MAC Address:' in str(line):
                                             nmap_ping_mac = extract_mac(line)
@@ -700,16 +714,20 @@ class NetworkScannerAdapter(Adapter):
                                                 if len(self.previously_found[_id]['previous_mac_addresses']) > 10:
                                                     self.previously_found[_id]['previous_mac_addresses'] = self.previously_found[_id]['previous_mac_addresses'][-10:]
                                                 self.previously_found[_id]['mac'] = nmap_ping_mac
+                                                self.should_save = True
                                     
                                                 # also update the mac in the scan data, so the UI will get updated
                                                 for ifname in list(self.available_ips.keys()):
                                                     for known_ip_address in list(self.available_ips[ifname].keys()):
                                                         if 'thing_id' in self.available_ips[ifname][known_ip_address] and str(self.available_ips[ifname][known_ip_address]['thing_id']) == _id:
-                                                            self.available_ips[ifname][known_ip_address]['message'] = 'MAC address changed from ' + str(self.available_ips[ifname][known_ip_address]['mac']) + ' to ' + str(nmap_ping_mac)
+                                                            self.available_ips[ifname][known_ip_address]['message'] = 'MAC address changed from ' + str(self.available_ips[ifname][known_ip_address].get('mac','unknown')) + ' to ' + str(nmap_ping_mac)
                                                             self.available_ips[ifname][known_ip_address]['mac'] = nmap_ping_mac
                                                             self.available_ips[ifname][known_ip_address]['mac_source'] = 'nmap'
                                                             self.should_save = True
                                                             break
+                                elif self.not_seen_since.get(_id) == None:
+                                    self.not_seen_since[_id] = int(time.time())
+
                         
                             else:
                                 if self.DEBUG:
@@ -720,7 +738,7 @@ class NetworkScannerAdapter(Adapter):
                                             print("Clock: >> Ping could not find " + str(self.previously_found[_id]['ip']) + " at " + str(self.previously_found[_id]['ip']) + ". Maybe Arping can.")
                                         try:
                                             if 'mac' in self.previously_found[_id]:
-                                                if not self.previously_found[_id]['ip'] in self.devices_excluding_arping and not self.previously_found[_id]['mac'] in self.devices_excluding_arping and self.arping(self.previously_found[_id]['ip'], 1) == 0:
+                                                if self.may_arping(_id) and self.arping(self.previously_found[_id]['ip'], 1) == 0:
                                                     self.previously_found[_id]['last_seen'] = int(time.time())
                                                     if self.DEBUG:
                                                         print("Clock: >> Arping found it. last_seen updated.")
@@ -786,8 +804,9 @@ class NetworkScannerAdapter(Adapter):
                         #  MINUTES AGO
                         #
 
+                        minutes_ago = None
                         try:
-                            if self.previously_found[_id]['last_seen'] != 0 and self.previously_found[_id]['last_seen'] != None:
+                            if self.previously_found[_id].get('last_seen'):
                                 if self.DEBUG:
                                     print("-adding a minute to minutes_ago variable")
                                 minutes_ago = int( (time.time() - self.previously_found[_id]['last_seen']) / 60 )
@@ -855,6 +874,8 @@ class NetworkScannerAdapter(Adapter):
                                 else:
                                     recently = True
                                 
+                            elif should_ping and self.not_seen_since.get(_id) != None and self.not_seen_since[_id] + (60 * (self.time_window + 1)) < time.time():
+                                recently = False # hasn't been seen since the controller started
                             else:
                                 if self.DEBUG:
                                     print("minutes_ago was None, so not determining recently state (will be None too)")
@@ -938,11 +959,10 @@ class NetworkScannerAdapter(Adapter):
         try:
             # nmap -sn 192.168.12.0/24
             
-            nmcli_check = str(run_command("nmcli -g device,state c s | grep activated | grep -v 'lo:'")).lower() #str(subprocess.check_output(['nmcli', '-g', 'DEVICE,STATE', 'c', 's', '|', 'grep', 'activated']).decode('utf-8'))
+            # Only use the output if nmcli works and knows about active connections
+            nmcli_check = [line for line in str(run_command("nmcli -g device,state c s")).lower().splitlines() if line.endswith(':activated') and not line.startswith('lo:')]
             if self.DEBUG:
                 print("networkscanner debug: check_available_interfaces: nmcli_check: ", nmcli_check)
-            if 'command not found' in nmcli_check:
-                nmcli_check = ''
             
             ip_link_show_raw_json = str(subprocess.check_output(['ip', '-p', '-j', 'link', 'show']).decode('utf-8'))
             
@@ -959,7 +979,7 @@ class NetworkScannerAdapter(Adapter):
                                 interface_item['addr_data'] = interface_address_dict[0]
                         
                         if nmcli_check:
-                            if str(interface_item['ifname']).lower() + ':' in nmcli_check:
+                            if any(line.startswith(str(interface_item['ifname']).lower() + ':') for line in nmcli_check):
                                 available_interfaces[str(interface_item['ifname'])] = interface_item
                             else:
                                 if self.DEBUG:
@@ -1056,17 +1076,17 @@ class NetworkScannerAdapter(Adapter):
             
             if not 'addr_data' in self.available_interfaces[interface_name]:
                 if self.DEBUG:
-                    print("warning, " + str(interface_item) + " has no addr_data. Skipping.")
+                    print("warning, " + str(interface_name) + " has no addr_data. Skipping.")
                 continue
                 
             if not 'addr_info' in self.available_interfaces[interface_name]['addr_data']:
                 if self.DEBUG:
-                    print("warning, " + str(interface_item) + " has addr_data, but no addr_info. Skipping.")
+                    print("warning, " + str(interface_name) + " has addr_data, but no addr_info. Skipping.")
                 continue
             
             if len(self.available_interfaces[interface_name]['addr_data']['addr_info']) == 0:
                 if self.DEBUG:
-                    print("warning, " + str(interface_item) + " has addr_data and addr_info, but the IP list is empty. Skipping.")
+                    print("warning, " + str(interface_name) + " has addr_data and addr_info, but the IP list is empty. Skipping.")
                 continue
             
             if not str(interface_name) in available_ips:
@@ -1130,7 +1150,8 @@ class NetworkScannerAdapter(Adapter):
                                         print("\nWARNING, IT SEEMS LIKE NMAP DID NOT RETURN A MAC ADDRESS FOR: ", current_nmap_ip)
                             
                                 spotted_mac = False
-                                nmap_line = str(nmap_line).replace('Nmap scan report for ','').rstrip()
+                                current_nmap_ip = None # forget the previous device
+                                nmap_line = self.get_nmap_report_address(nmap_line)
                                 if self.DEBUG:
                                     print("nmap_line is ip? -->" + str(nmap_line) + "<--")
                                 if valid_ip(nmap_line):
@@ -1424,7 +1445,7 @@ class NetworkScannerAdapter(Adapter):
 
             
         for line in ip_neighbor_output.splitlines():
-            if line.strip().endswith("REACHABLE") or line.endswith("STALE") or line.endswith("DELAY"):
+            if line.strip().endswith(("REACHABLE", "STALE", "DELAY")):
                 if self.DEBUG:
                     print("OK, stale, delay or reachable in line:  "+ str(line))
                     #print("OK, REACHABLE in line:  "+ str(line))
@@ -1657,7 +1678,7 @@ class NetworkScannerAdapter(Adapter):
                         print("no known mac address yet for: ", known_ip_address)
                     if known_ip_address in arpa_output:
                         for line in arpa_output.splitlines():
-                            if known_ip_address in line:
+                            if known_ip_address in line.replace('(',' ').replace(')',' ').split():
                                 if self.DEBUG:
                                     print("ARP -A knows that IP.  line: ", line)
                                 mac_address = extract_mac(line)
@@ -1673,7 +1694,7 @@ class NetworkScannerAdapter(Adapter):
                 if not 'mac' in available_ips[ifname][known_ip_address]:
                     if known_ip_address in ip_neighbor_output:
                         for line in ip_neighbor_output.splitlines():
-                            if known_ip_address in line:
+                            if known_ip_address in line.replace('(',' ').replace(')',' ').split():
                                 if self.DEBUG:
                                     print("ip neighbor knows that IP.  line: ", line)
                                 mac_address = extract_mac(line)
@@ -1699,8 +1720,14 @@ class NetworkScannerAdapter(Adapter):
                         if self.DEBUG:
                             print("getting mac_vendor did not return a string: " + str(mac_vendor))
             
+                # IPv6 addresses need to be scanned with an extra option
+                nmap_target = str(known_ip_address)
+                if valid_ip6(nmap_target):
+                    if nmap_target.lower().startswith('fe80:'):
+                        nmap_target = nmap_target + '%' + str(ifname) # link-local addresses only work with the interface
+                    nmap_target = '-6 ' + nmap_target
                 if not 'mac_vendor' in available_ips[ifname][known_ip_address] and not 'hostname' in available_ips[ifname][known_ip_address]:
-                    nmap_quick_scan_output = str(run_command("sudo nmap --host-timeout 15 --scan-delay=25ms -sn " + str(known_ip_address) + " | grep 'MAC Address:'")) # | grep -v 'Unknown'
+                    nmap_quick_scan_output = str(run_command("sudo nmap --host-timeout 15 --scan-delay=25ms -sn " + nmap_target + " | grep 'MAC Address:'")) # | grep -v 'Unknown'
                     if 'MAC Address:' in str(nmap_quick_scan_output):
                         mac_double_check = extract_mac(str(nmap_quick_scan_output))
                         if valid_mac(mac_double_check):
@@ -1716,21 +1743,13 @@ class NetworkScannerAdapter(Adapter):
                             available_ips[ifname][known_ip_address]['mac_vendor'] = nmap_quick_scan_output.split('(',1)[1].split(')')[0]
                             if self.DEBUG:
                                 print("got mac_vendor from nmap: " + str(available_ips[ifname][known_ip_address]['mac_vendor']))
-                available_ips[ifname][known_ip_address]['tags'] = []
-                
-                ssh_quick_scan_output = run_command("nmap --scan-delay=25ms -p 22 " + str(known_ip_address))
-                if '22/tcp open' in str(ssh_quick_scan_output):
-                    available_ips[ifname][known_ip_address]['tags'].append('SSH server')
-                
-                dns_quick_scan_output = run_command("nmap --scan-delay=25ms -p 53 " + str(known_ip_address))
-                if '53/tcp open' in str(dns_quick_scan_output):
-                    available_ips[ifname][known_ip_address]['tags'].append('DNS server')
-                    
-                webserver_quick_scan_output = run_command("nmap --scan-delay=25ms -p 80,443 " + str(known_ip_address))
-                if '80/tcp open' in str(webserver_quick_scan_output):
-                    available_ips[ifname][known_ip_address]['tags'].append('Web server')
-                elif '443/tcp open' in str(webserver_quick_scan_output):
-                    available_ips[ifname][known_ip_address]['tags'].append('Web server')
+                if not 'tags' in available_ips[ifname][known_ip_address]:
+                    available_ips[ifname][known_ip_address]['tags'] = []
+
+                ports_quick_scan_output = str(run_command("nmap --scan-delay=25ms -p 22,53,80,443 " + nmap_target))
+                for port, port_tag in (('22','SSH server'), ('53','DNS server'), ('80','Web server'), ('443','Web server')):
+                    if re.search(r'^' + port + r'/tcp\s+open\s', ports_quick_scan_output, re.MULTILINE) and not port_tag in available_ips[ifname][known_ip_address]['tags']:
+                        available_ips[ifname][known_ip_address]['tags'].append(port_tag)
                     
                 if not 'uuid' in available_ips[ifname][known_ip_address]:
                     available_ips[ifname][known_ip_address]['uuid'] = str(uuid.uuid4())
@@ -1773,7 +1792,7 @@ class NetworkScannerAdapter(Adapter):
                         
                         if self.DEBUG:
                             print("doing quick nmap check of ip6 address: -->" + str(ip6) + "<--")
-                        quick_ip6_nmap_output = str(run_command('sudo nmap -6 --host-timeout 15 --scan-delay=25ms -sS -F ' + str(ip6)))
+                        quick_ip6_nmap_output = str(run_command('sudo nmap -6 --host-timeout 15 --scan-delay=25ms -sS -F ' + str(ip6) + ('%' + ip6_ifname if ip6.lower().startswith('fe80:') else '')))
                         if self.DEBUG:
                             print("quick_ip6_nmap_output: ", quick_ip6_nmap_output)
                         
@@ -1785,7 +1804,7 @@ class NetworkScannerAdapter(Adapter):
                             if not 'mac' in available_ips[ip6_ifname][known_ip_address]:
                                 if self.DEBUG:
                                     print("\nWARNING, missing mac: ", available_ips[ip6_ifname][known_ip_address])
-                                    print("ip6 mac?? " + str(ip6_mac) + ' =?= ' + str(available_ips[ip6_ifname][known_ip_address]['mac']))
+                                    print("ip6 mac?? " + str(ip6_mac) + ' =?= ' + str(available_ips[ip6_ifname][known_ip_address].get('mac')))
                                     
                             elif 'mac' in available_ips[ip6_ifname][known_ip_address] and str(available_ips[ip6_ifname][known_ip_address]['mac']) == str(ip6_mac):
                                 if 'ip' in available_ips[ip6_ifname][known_ip_address]:
@@ -1840,7 +1859,7 @@ class NetworkScannerAdapter(Adapter):
                             if self.DEBUG:
                                 print("  ip6 nmap_line: ", nmap_line)
                             if 'Nmap scan report for ' in nmap_line:
-                                nmap_line = str(nmap_line).replace('Nmap scan report for ','').rstrip()
+                                nmap_line = self.get_nmap_report_address(nmap_line)
                                 if self.DEBUG:
                                     print("nmap_line is ip6? -->" + str(nmap_line) + "<--")
                                 
@@ -1863,7 +1882,7 @@ class NetworkScannerAdapter(Adapter):
                                         if not str(ip6) in list(available_ips[ip6_ifname][matched_ip4]['ip6'].keys()):
                                             available_ips[ip6_ifname][matched_ip4]['ip6'][str(ip6)] = {'ip6':str(ip6),'ip6_source':'nmap'}
                                     
-                            elif valid_ip6(current_nmap_ip) and '/tcp ' in nmap_line or '/udp ' in nmap_line:
+                            elif valid_ip6(current_nmap_ip) and ('/tcp ' in nmap_line or '/udp ' in nmap_line):
                                 port_parts = nmap_line.split()
                                 if self.DEBUG:
                                     print("ip6 port_parts: ", port_parts)
@@ -1880,7 +1899,7 @@ class NetworkScannerAdapter(Adapter):
                                         else:
                                             if not 'ip6_services' in list(available_ips[ip6_ifname][matched_ip4].keys()):
                                                 available_ips[ip6_ifname][matched_ip4]['ip6_services'] = {}
-                                            available_ips[ip6_ifname][matched_ip4]['ip6_services'][port_number] = {'port':port_number}
+                                            available_ips[ip6_ifname][matched_ip4]['ip6_services'][port_number] = {'nr':port_number}
                                             if '/tcp' in nmap_line:
                                                 available_ips[ip6_ifname][matched_ip4]['ip6_services'][port_number]['protocol'] = 'tcp'
                                             else:
@@ -2012,9 +2031,9 @@ class NetworkScannerAdapter(Adapter):
                             
                             # it should be impossible to find a device with a changed mac again by it's mac_id
                             if _id in self.previously_found:
-                                if str(self.previously_found[_id]['mac']) != str(self.available_ips[ifname][known_ip_address]['mac']):
+                                if str(self.previously_found[_id].get('mac')) != str(self.available_ips[ifname][known_ip_address]['mac']):
                                     if self.DEBUG:
-                                        print("\nVERY UNEXPECTEDLY, THE MACS WERE DIFFERENT: ", str(self.previously_found[_id]['mac']), str(self.available_ips[ifname][known_ip_address]['mac']))
+                                        print("\nVERY UNEXPECTEDLY, THE MACS WERE DIFFERENT: ", str(self.previously_found[_id].get('mac')), str(self.available_ips[ifname][known_ip_address]['mac']))
                                 self.previously_found[_id]['mac'] = str(self.available_ips[ifname][known_ip_address]['mac'])
                             
                         if 'hostname' in self.available_ips[ifname][known_ip_address] and len(str(self.available_ips[ifname][known_ip_address]['hostname'])) > 4:
@@ -2029,7 +2048,7 @@ class NetworkScannerAdapter(Adapter):
                                     else:
                                         self.available_ips[ifname][known_ip_address]['message'] = 'Hostname has changed from ' + str(self.previously_found[_id]['hostname']) + ' to ' + str(self.available_ips[ifname][known_ip_address]['hostname']) + '\n'
                                     if str(self.previously_found[_id]['hostname']) in used['hostnames']:
-                                        print("\nWARNING. The HOSTNAME that the device USED TO HAVE is also in used[hostnames]: ", str(self.previously_found[_id]['ip']))
+                                        print("\nWARNING. The HOSTNAME that the device USED TO HAVE is also in used[hostnames]: ", str(self.previously_found[_id].get('ip')))
                                     self.should_save = True
                                 elif 'hostname' in self.previously_found[_id]:
                                     if self.DEBUG:
@@ -2081,13 +2100,15 @@ class NetworkScannerAdapter(Adapter):
         
         
         
-        for previously_found_id in previously_found_keys:
+        for previously_found_id in list(previously_found_keys):
             if previously_found_id in self.previously_found and 'hostname' in self.previously_found[previously_found_id]: # SIC just making sure the previously_found_id is actually still in there
                 
                 for ifname in list(self.available_ips.keys()):
                     if ifname == 'wpan0':
                         continue
                     for known_ip_address in list(self.available_ips[ifname].keys()):
+                        if not previously_found_id in previously_found_keys:
+                            break # already matched
                         if 'thing_id' in self.available_ips[ifname][known_ip_address]:
                             if self.DEBUG:
                                 print("rematch: previously_found loop: skipping a device that already as a thing_id, indicating it has already been re-matched: ", known_ip_address)
@@ -2110,17 +2131,17 @@ class NetworkScannerAdapter(Adapter):
                                 if self.DEBUG:
                                     print("rematch: OK, updating ip and mac")
                                 self.available_ips[ifname][known_ip_address]['thing_id'] = previously_found_id
-                                if str(self.previously_found[previously_found_id]['ip']) != str(self.available_ips[ifname][known_ip_address]['ip']):
-                                    self.available_ips[ifname][known_ip_address]['message'] = 'IP address changed from ' + str(self.previously_found[previously_found_id]['ip']) + ' to ' + str(self.available_ips[ifname][known_ip_address]['ip'])
-                                self.previously_found[previously_found_id]['ip'] = str(self.available_ips[ifname][known_ip_address]['ip'])
+                                if str(self.previously_found[previously_found_id].get('ip')) != str(self.available_ips[ifname][known_ip_address].get('ip', known_ip_address)):
+                                    self.available_ips[ifname][known_ip_address]['message'] = 'IP address changed from ' + str(self.previously_found[previously_found_id].get('ip')) + ' to ' + str(self.available_ips[ifname][known_ip_address].get('ip', known_ip_address))
+                                self.previously_found[previously_found_id]['ip'] = str(self.available_ips[ifname][known_ip_address].get('ip', known_ip_address))
                                 
-                                used['ips'].append(str(self.available_ips[ifname][known_ip_address]['ip']))
+                                used['ips'].append(str(self.available_ips[ifname][known_ip_address].get('ip', known_ip_address)))
                                 
                                 if not 'mac' in self.available_ips[ifname][known_ip_address]:
                                     if self.DEBUG:
                                         print("\n\n\nERROR, rematch: no mac in available_ips device?: ", previously_found_id, self.available_ips[ifname][known_ip_address],"\n\n\n")
-                                    arp_mac_fix_attempt = str(run_command('arp -a | grep ' + str(self.available_ips[ifname][known_ip_address]['ip'])))
-                                    if str(self.available_ips[ifname][known_ip_address]['ip']) in arp_mac_fix_attempt:
+                                    arp_mac_fix_attempt = str(run_command('arp -a | grep -F "(' + str(self.available_ips[ifname][known_ip_address].get('ip', known_ip_address)) + ')"'))
+                                    if str(self.available_ips[ifname][known_ip_address].get('ip', known_ip_address)) in arp_mac_fix_attempt:
                                         arp_mac_fix_attempt_mac = extract_mac(arp_mac_fix_attempt)
                                         if valid_mac(arp_mac_fix_attempt_mac):
                                             self.available_ips[ifname][known_ip_address]['mac'] = arp_mac_fix_attempt_mac
@@ -2132,11 +2153,11 @@ class NetworkScannerAdapter(Adapter):
                                             del self.available_ips[ifname][known_ip_address]
                                     
                                 else:
-                                    if str(self.previously_found[previously_found_id]['mac']) != str(self.available_ips[ifname][known_ip_address]['mac']):
-                                        self.available_ips[ifname][known_ip_address]['message'] = 'MAC address changed from ' + str(self.previously_found[previously_found_id]['mac']) + ' to ' + str(self.available_ips[ifname][known_ip_address]['mac'])
+                                    if str(self.previously_found[previously_found_id].get('mac')) != str(self.available_ips[ifname][known_ip_address]['mac']):
+                                        self.available_ips[ifname][known_ip_address]['message'] = 'MAC address changed from ' + str(self.previously_found[previously_found_id].get('mac')) + ' to ' + str(self.available_ips[ifname][known_ip_address]['mac'])
                                         if not 'previous_mac_addresses' in self.previously_found[previously_found_id]:
                                             self.previously_found[previously_found_id]['previous_mac_addresses'] = []
-                                        self.previously_found[previously_found_id]['previous_mac_addresses'].append({'mac':str(self.previously_found[previously_found_id]['mac']),'change_detection_timestamp':int(time.time())})
+                                        self.previously_found[previously_found_id]['previous_mac_addresses'].append({'mac':str(self.previously_found[previously_found_id].get('mac')),'change_detection_timestamp':int(time.time())})
                                         if len(self.previously_found[previously_found_id]['previous_mac_addresses']) > 10:
                                             self.previously_found[previously_found_id]['previous_mac_addresses'] = self.previously_found[previously_found_id]['previous_mac_addresses'][-10:]
                                     self.previously_found[previously_found_id]['mac'] = str(self.available_ips[ifname][known_ip_address]['mac'])
@@ -2168,9 +2189,9 @@ class NetworkScannerAdapter(Adapter):
                             if key == 'details' and hints['ip'] == '':
                                 if self.DEBUG:
                                     print("details -> ip")
-                                hints['ip'] = self.saved_devices_from_controller[_id]['properties'][key]['value']
+                                hints['ip'] = str(self.saved_devices_from_controller[_id]['properties'][key]['value'] or '')
                             
-                            hints[key] = self.saved_devices_from_controller[_id]['properties'][key]['value']
+                            hints[key] = str(self.saved_devices_from_controller[_id]['properties'][key]['value'] or '')
             
             if self.DEBUG:
                 print("\n\nrematch: hints: ", hints)
@@ -2259,7 +2280,7 @@ class NetworkScannerAdapter(Adapter):
                                     if self.DEBUG:
                                         print("rematch: GREAT! hostname from thing matches with hostname from previously_found: ", str(hints['hostname']))
                                     self.available_ips[ifname][ hints['ip'] ]['thing_id'] = previously_found_id
-                                    self.previously_found[previously_found_id]['mac'] = str(self.available_ips[ifname][ hints['ip'] ]['mac'])
+                                    self.previously_found[previously_found_id]['mac'] = str(self.available_ips[ifname][ hints['ip'] ].get('mac', self.previously_found[previously_found_id].get('mac')))
                                     self.previously_found[previously_found_id]['ip'] = str(self.available_ips[ifname][ hints['ip'] ]['ip'])
                                     
                             
@@ -2308,15 +2329,15 @@ class NetworkScannerAdapter(Adapter):
                         if mac_match and hostname_match:
                             if self.DEBUG:
                                 print("rematch: UNEXPECTEDLY very solid match, updating hints IP")
-                            hints['ip'] = str(found['ip'])
+                            hints['ip'] = str(found.get('ip', ip))
                         
                         elif hostname_match:
                             if self.DEBUG:
                                 print("rematch: hostname match only")
                             
-                            if str(found['ip']) in used['ips']:
+                            if str(found.get('ip', ip)) in used['ips']:
                                 if self.DEBUG:
-                                    print("\nWARNING, this IP already seems to be matched to another device?!: " + str(found['ip']))
+                                    print("\nWARNING, this IP already seems to be matched to another device?!: " + str(found.get('ip', ip)))
                                 
                                 # AT THIS POINT ALL OPTIONS TO RE-MATCH IT HAVE BEEN EXHAUSTED? BUT WOULD THIS EVEN BE POSSIBLE?
                                 
@@ -2332,7 +2353,7 @@ class NetworkScannerAdapter(Adapter):
                                 used['hostnames'].append(str(found['hostname']))
                                 
                                 self.available_ips[ifname][ip]['thing_id'] = _id
-                                self.available_ips[ifname][ip]['thing_id']['last_rematch_timestamp'] = self.last_scan_timestamp
+                                self.available_ips[ifname][ip]['last_rematch_timestamp'] = self.last_scan_timestamp
                                 
                                 #self.remake(found)
                                 continue
@@ -2373,7 +2394,7 @@ class NetworkScannerAdapter(Adapter):
 
     def remake_all(self):
         for _id in list(self.previously_found.keys()):
-            name = 'Unnamed ' + str(self.previously_found[_id]['ip'])
+            name = 'Unnamed ' + str(self.previously_found[_id].get('ip',''))
             if 'hostname' in self.previously_found[_id] and len(str(self.previously_found[_id]['hostname'])) > 4:
                 name = self.previously_found[_id]['hostname']
             device = PresenceDevice(self, _id, name, self.previously_found[_id])
@@ -2415,7 +2436,7 @@ class NetworkScannerAdapter(Adapter):
             elif 'mac_vendor' in item and isinstance(item['mac_vendor'],str) and len(item['mac_vendor']) > 4:
                 name = str(item['mac_vendor'])
         
-            if name == 'Unnamed' and isinstance(item['ip'],str):
+            if name == 'Unnamed' and isinstance(item.get('ip'),str):
                 name = name + ' (' + str(item['ip']) + ')'
         
             if self.DEBUG:
@@ -2443,9 +2464,9 @@ class NetworkScannerAdapter(Adapter):
                             print("INTERESTING, THE IP ADDRESS OF AN ACCEPTED THING SEEMS TO HAVE CHANGED: ", self.previously_found[thing_id]['ip'], " -> ", thing_info['ip'])
                         self.previously_found[thing_id]['ip'] = thing_info['ip']
                     
-                    if 'mac' in self.previously_found[thing_id] and 'mac' in thing_info and valid_ip(self.previously_found[thing_id]['mac']) and valid_ip(thing_info['mac']) and self.previously_found[thing_id]['mac'] != thing_info['mac']:
+                    if 'mac' in self.previously_found[thing_id] and 'mac' in thing_info and valid_mac(self.previously_found[thing_id]['mac']) and valid_mac(thing_info['mac']) and self.previously_found[thing_id]['mac'] != thing_info['mac']:
                         if self.DEBUG:
-                            print("INTERESTING, THE IP ADDRESS OF AN ACCEPTED THING SEEMS TO HAVE CHANGED: ", self.previously_found[thing_id]['mac'], " -> ", thing_info['mac'])
+                            print("INTERESTING, THE MAC ADDRESS OF AN ACCEPTED THING SEEMS TO HAVE CHANGED: ", self.previously_found[thing_id]['mac'], " -> ", thing_info['mac'])
                         self.previously_found[thing_id]['mac'] = thing_info['mac']
                             
                     if 'hostname' in self.previously_found[thing_id] and 'hostname' in thing_info and self.previously_found[thing_id]['hostname'] and len(str(self.previously_found[thing_id]['hostname'])) > 2 and thing_info['hostname'] and len(str(thing_info['hostname'])) > 2 and str(self.previously_found[thing_id]['hostname']) != str(thing_info['hostname']):
@@ -2455,6 +2476,7 @@ class NetworkScannerAdapter(Adapter):
                     elif not 'hostname' in self.previously_found[thing_id] and 'hostname' in thing_info and thing_info['hostname'] and len(str(thing_info['hostname'])) > 2:
                         if self.DEBUG:
                             print("INTERESTING, THE HOSTNAME OF AN ACCEPTED THING WAS NOT KNOWN BEFORE, BUT IT HAS ONE NOW. ADDING TO self.previously_found: ", str(thing_info['hostname']))
+                        self.previously_found[thing_id]['hostname'] = thing_info['hostname'].lower()
                         
                 #if new == True and str(thing_id) in self.previously_found:
                 #    if self.DEBUG:
@@ -2605,7 +2627,10 @@ class NetworkScannerAdapter(Adapter):
         if not os.path.isdir(self.nmap_scripts_dir):
             if self.DEBUG:
                 print("ERROR: update_available_nmap_scripts_lis: could not find nMap scripts dir: ", self.nmap_scripts_dir)
-            os.system('sudo mkdir -p ' + str(self.nmap_scripts_dir))
+            try:
+                os.makedirs(self.nmap_scripts_dir, exist_ok=True) # without sudo, so that scripts can be downloaded into it later
+            except Exception as ex:
+                os.system('sudo mkdir -p ' + str(self.nmap_scripts_dir))
         if os.path.isdir(self.nmap_scripts_dir):
             self.nmap_scripts = [f for f in os.listdir(str(self.nmap_scripts_dir)) if os.path.isfile(os.path.join(str(self.nmap_scripts_dir), str(f)))]
 
@@ -2629,7 +2654,7 @@ class NetworkScannerAdapter(Adapter):
                 if self.DEBUG:
                     print("update_security_scan: downloading script_path: " + str(script_path) + ' to: ' + str(target_path))
                     
-                os.system('wget ' + str(script_path) + ' -O ' + str(target_path) + '_dl')
+                os.system('wget --timeout=30 --tries=2 ' + str(script_path) + ' -O ' + str(target_path) + '_dl')
                 if os.path.isfile(str(target_path) + '_dl'):
                     if os.path.getsize(str(target_path) + '_dl') == 0:
                         if self.DEBUG:
@@ -2725,15 +2750,24 @@ class NetworkScannerAdapter(Adapter):
                     if self.DEBUG:
                         print("run_nmap_script: target_ips " + str(target_ips))
                     
+                    if script == 'vulners.nse' and not script in self.nmap_scripts:
+                        self.update_security_scan() # the vulnerability scan has never been downloaded
                     if script in self.nmap_scripts:
                         script_path = ' --script ' + str(os.path.join(str(self.nmap_scripts_dir),str(script)))
                         if self.DEBUG:
                             print("run_nmap_script: script_path: " + str(script_path))
-                    elif script == ' -A':
+                    elif script.strip() == '-A':
                         #nmap_command += ' -A ' + 
                         script_path = ' -A'
                 
                     #if script == 'vulners.nse':
+
+                    if script_path == '':
+                        # Without the script it would seem as if there are no vulnerabilities
+                        self.script_outputs[output_id] = {'output':'Scan failed: the scan script is not available. Is there an internet connection?', 'ifname':ifname, 'start_timestamp':int(time.time()), 'command':''}
+                        self.busy_doing_security_scan = 0
+                        return False
+
                     script_path = ' -sV' + script_path
                         
                 
@@ -2751,7 +2785,8 @@ class NetworkScannerAdapter(Adapter):
                             print("run_nmap_script: output_id: " + str(output_id))
                             print("run_nmap_script: nmap_command: " + str(nmap_command))
                         
-                        self.script_outputs[output_id] = {'output':'Running scan...', 'ifname':ifname, 'start_timestamp':int(time.time()), 'command':str(nmap_command)}
+                        scan_output = {'output':'Running scan...', 'ifname':ifname, 'start_timestamp':int(time.time()), 'command':str(nmap_command)}
+                        self.script_outputs[output_id] = scan_output
                         
                         #from subprocess import Popen, PIPE, CalledProcessError
 
@@ -2760,26 +2795,26 @@ class NetworkScannerAdapter(Adapter):
                                 for line in process.stdout:
                                     #print(line, end='')  # Outputs the line immediately
                                     if isinstance(line,str):
-                                        self.script_outputs[output_id]['output'] += line
+                                        if scan_output['output'] == 'Running scan...':
+                                            scan_output['output'] = ''
+                                        scan_output['output'] += line
+                                        if self.running == False:
+                                            return False
                                     time.sleep(0.001)
-                                if process.returncode != 0 or self.running == False:
-                                    raise subprocess.CalledProcessError(process.returncode, cmd)
+                                return process.wait() == 0
 
                         ## Example usage
                         #execute_command(["mvn", "clean", "install"])
                         
                         
                         #script_output = run_command(nmap_command)
-                        script_output = execute_command(nmap_command.split())
+                        scan_succeeded = execute_command(nmap_command.split())
                         if self.DEBUG:
-                            print("\n\nrun_nmap_script: script_output: \n" + str(script_output) + "\n\n")
+                            print("\n\nrun_nmap_script: scan_output: \n" + str(scan_output) + "\n\n")
                         
-                        if self.script_outputs[output_id]:
-                            self.script_outputs[output_id]['end_timestamp'] = int(time.time())
-                            if isinstance(script_output,str):
-                                self.script_outputs[output_id]['output'] = script_output
-                            else:
-                                self.script_outputs[output_id]['output'] = 'Scan failed'
+                        scan_output['end_timestamp'] = int(time.time())
+                        if scan_succeeded == False:
+                            scan_output['output'] += '\nScan failed'
                     
                         if self.busy_doing_security_scan > 0:
                             self.busy_doing_security_scan = 0
@@ -2837,12 +2872,12 @@ class NetworkScannerAdapter(Adapter):
                 if self.DEBUG:
                     print("error getting avahi output encoding: " + str(ex))
                 
-            avahi_scan_result = avahi_scan_result.decode(avahi_encoding)
+            avahi_scan_result = avahi_scan_result.decode(avahi_encoding or 'utf-8', errors='replace')
             for line in avahi_scan_result.split('\n'):
                 # replace ascii codes in the string. E.g. /032 is a space
                 for x in range(127):
                     anomaly = "\\" + str(x).zfill(3)
-                    if anomaly in line:
+                    if x != 59 and anomaly in line:
                         line = line.replace(anomaly,chr(x))
                 avahi_lines.append(line)
         
@@ -2861,7 +2896,7 @@ class NetworkScannerAdapter(Adapter):
             #    self.shell = subprocess.Popen(['/bin/bash'], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
             
             if self.tcpdump == None:
-                self.tcpdump = subprocess.Popen(["sudo","tcpdump","-i","any","port","5353","and","host","224.0.0.251","-n"], stderr=subprocess.DEVNULL, shell=False, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                self.tcpdump = subprocess.Popen(["sudo","tcpdump","-l","-i","any","port","5353","and","host","224.0.0.251","-n"], stderr=subprocess.DEVNULL, shell=False, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                 #self.tcpdump = subprocess.Popen(["sudo","tcpdump","-i","any","'udp port 5353 and (host 224.0.0.251 or host ff02::fb)'","-n"], stderr=subprocess.DEVNULL, shell=False, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
 
                 # sudo tcpdump -i any 'udp port 5353 and (host 224.0.0.251 or host ff02::fb)'
@@ -2870,7 +2905,9 @@ class NetworkScannerAdapter(Adapter):
                     while self.running:
                         if self.tcpdump:
                             msg = self.tcpdump.stdout.readline()
-                            new_msg = msg.decode()
+                            if not msg:
+                                break # tcpdump has stopped
+                            new_msg = msg.decode('utf-8', errors='replace')
                             if len(str(new_msg)) > 2:
                                 self.messages.append(new_msg)
                         else:
@@ -2879,14 +2916,7 @@ class NetworkScannerAdapter(Adapter):
                     if self.DEBUG:
                         print("tcpdump read_stdout closed")
                     
-                    if self.tcpdump and self.tcpdump.poll and self.tcpdump.poll() == None:
-                         self.tcpdump.terminate()
-                         time.sleep(0.1)
-                         if self.tcpdump and self.tcpdump.poll() == None:
-                             self.tcpdump.kill()
-                             time.sleep(0.2)
-                             if self.tcpdump and self.tcpdump.poll() == None:
-                                 os.system('sudo pkill -f tcpdump')
+                    self.stop_tcpdump()
                     self.tcpdump = None
                     
                 self.stdout_thread = threading.Thread(target=read_stdout)
@@ -2899,6 +2929,32 @@ class NetworkScannerAdapter(Adapter):
             if self.DEBUG:
                 print("caught error in tcpdump_listener: " + str(ex))
 
+
+
+    def stop_tcpdump(self):
+        try:
+            if self.tcpdump and self.tcpdump.poll() == None:
+                # Runs as root, and only the tcpdump that this addon started should be stopped
+                subprocess.run(['sudo','pkill','-f','[t]cpdump -l -i any port 5353'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        except Exception as ex:
+            if self.DEBUG:
+                print("caught error stopping tcpdump: " + str(ex))
+
+
+    # Gets the IP address from the first line about a device in the output of nmap, which can also have a hostname in it
+    def get_nmap_report_address(self, line):
+        address = str(line).split('Nmap scan report for ',1)[-1].strip()
+        address_match = re.search(r'\(([^()]+)\)$', address)
+        if address_match:
+            address = address_match.group(1)
+        return address.split('%')[0]
+
+
+    # The user can exclude devices from arping by their IP or mac address
+    def may_arping(self, _id):
+        excluded = re.split(r'[\s,;]+', str(self.devices_excluding_arping).lower())
+        details = self.previously_found.get(_id, {})
+        return not str(details.get('ip')).lower() in excluded and not str(details.get('mac')).lower() in excluded
 
 
     # Matter Thread OTBR cli
@@ -2992,6 +3048,16 @@ class NetworkScannerAdapter(Adapter):
             #print("THING TO REMOVE:" + str(self.devices[device_id]))
             if str(device_id) in self.previously_found:
                 del self.previously_found[device_id]
+            self.saved_devices_from_controller.pop(device_id, None)
+            self.not_seen_since.pop(device_id, None)
+            if device_id in self.accepted_as_things:
+                self.accepted_as_things.remove(device_id)
+            if device_id in self.created_as_things:
+                self.created_as_things.remove(device_id)
+            for ifname in list(self.available_ips.keys()):
+                for known_ip_address in list(self.available_ips[ifname].keys()):
+                    if self.available_ips[ifname][known_ip_address].get('thing_id') == device_id:
+                        del self.available_ips[ifname][known_ip_address]['thing_id']
             #print("2")
             obj = self.get_device(device_id)
             #print("3")
@@ -3015,22 +3081,14 @@ class NetworkScannerAdapter(Adapter):
     # TODO: remove this. The clock and the functions below still depend on it.
     def select_interface(self):
         try:
-            eth0_output = subprocess.check_output(['ifconfig', 'eth0']).decode('utf-8')
-            #print("eth0_output = " + str(eth0_output))
-            wlan0_output = subprocess.check_output(['ifconfig', 'wlan0']).decode('utf-8')
-            #print("wlan0_output = " + str(wlan0_output))
-            
-            #mlan0_output = str(subprocess.check_output(['ifconfig', 'mlan0']).decode('utf-8'))
-            
-            #uap0_output = str(subprocess.check_output(['ifconfig', 'uap0']).decode('utf-8'))
+            # An interface that doesn't exist results in text without an address
+            eth0_connected = "inet " in str(run_command('ifconfig eth0'))
+            wlan0_connected = "inet " in str(run_command('ifconfig wlan0'))
 
-            
-            if "inet " in eth0_output and self.prefered_interface == "eth0":
-                self.selected_interface = "eth0"
-            if not "inet " in eth0_output and self.prefered_interface == "eth0":
-                self.selected_interface = "wlan0"
-            if "inet " in wlan0_output and self.prefered_interface == "wlan0":
-                self.selected_interface = "wlan0"
+            if self.prefered_interface == "eth0":
+                self.selected_interface = "eth0" if eth0_connected else "wlan0"
+            else:
+                self.selected_interface = "eth0" if eth0_connected and not wlan0_connected else "wlan0"
         except Exception as ex:
             if self.DEBUG:
                 print("Error in select_interface: " + str(ex))
@@ -3099,32 +3157,17 @@ class NetworkScannerAdapter(Adapter):
         if self.DEBUG:
             print("get_vendor: mac: ", mac)
             
-        counter = 0
-        if valid_mac(mac) and self.mac_vendor_csv:
+        if valid_mac(mac) and self.mac_vendor_lookup:
             
             mac = mac.replace(':','')
             mac_half = mac[0:6]
             mac_half_upper = mac_half.upper()
             if self.DEBUG:
                 print("looking up mac: " + str(mac_half_upper))
-            for row in self.mac_vendor_csv:
-                
-                counter += 1
-                
-                #if counter == 20:
-                #    print("ROW type: ", type(row))
-                #    print("ROW json.dumps: ", json.dumps(row))
-                #    print("ROW str: ", str(row))
-                
-                if mac_half_upper in row:
-                    if self.DEBUG:
-                        print("mac_vendor_lookup: found matching row: ", row)
-                    
-                    if len(row) > 2:
-                        if self.DEBUG:
-                            print("mac_vendor_lookup: returning vendor string: " + str(row[2]))
-                        return str(row[2])
-                    break
+            if mac_half_upper in self.mac_vendor_lookup:
+                if self.DEBUG:
+                    print("mac_vendor_lookup: returning vendor string: " + str(self.mac_vendor_lookup[mac_half_upper]))
+                return str(self.mac_vendor_lookup[mac_half_upper])
             
             if self.DEBUG:
                 print("looking up mac: no luck in newer OUI.csv: " + str(mac_half_upper))
@@ -3156,9 +3199,13 @@ class NetworkScannerAdapter(Adapter):
                     }
                 
             j = json.dumps(data_to_write, indent=4) # Pretty printing to the file
-            f = open(self.persistence_file_path, 'w')
-            print(j, file=f)
-            f.close()
+            # Write to a temporary file first, so that a crash or power loss can't damage the existing data
+            temporary_path = self.persistence_file_path + '.tmp'
+            with open(temporary_path, 'w') as f:
+                f.write(j + '\n')
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temporary_path, self.persistence_file_path)
                 
         except Exception as ex:
             print("Saving to json file failed: " + str(ex))
@@ -3183,6 +3230,7 @@ class NetworkScannerAdapter(Adapter):
         if self.DEBUG:
             print("networkscanner is being unloaded")
         self.running = False
+        self.stop_tcpdump()
         time.sleep(1)
         self.save_to_json()
         return True

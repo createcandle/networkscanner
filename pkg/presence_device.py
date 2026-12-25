@@ -119,51 +119,63 @@ class PresenceDevice(Device):
         
     def perform_action(self, action):
         try:
-            print("perform action: " + str(action))
+            action.start()
+            if self.adapter.DEBUG:
+                print("perform action: " + str(action))
             d = action.as_dict()
-            print("keys: " + str(d.keys))
-            for k, v in d.items():
-                print(k, v, type(v))
+            if self.adapter.DEBUG:
+                print("keys: " + str(d.keys))
             
             if self._id in self.adapter.previously_found:
-                print("continue performing action")
+                if self.adapter.DEBUG:
+                    print("continue performing action")
                 if 'data_mute_end_time' not in self.adapter.previously_found[self._id]:
-                    print("mute end time was not in persistent data. Setting to 0.")
+                    if self.adapter.DEBUG:
+                        print("mute end time was not in persistent data. Setting to 0.")
                     self.adapter.previously_found[self._id]['data_mute_end_time'] = 0
                 
                 if 'last_data_mute_request_time' not in self.adapter.previously_found[self._id]:
-                    print("last_data_mute_request_time was not in persistent data. Setting to 0.")
+                    if self.adapter.DEBUG:
+                        print("last_data_mute_request_time was not in persistent data. Setting to 0.")
                     self.adapter.previously_found[self._id]['last_data_mute_request_time'] = 0
                     
                 if 'last_data_mute_request_count' not in self.adapter.previously_found[self._id]:
-                    print("last_data_mute_request_count was not in persistent data. Setting to 0.")
+                    if self.adapter.DEBUG:
+                        print("last_data_mute_request_count was not in persistent data. Setting to 0.")
                     self.adapter.previously_found[self._id]['last_data_mute_request_count'] = 0
             
                 #timestamp = int(iso_to_timestamp(str(d['timeRequested'])))
                 timestamp = int( time.time() )
-                print("timestamp = " + str(timestamp))
+                if self.adapter.DEBUG:
+                    print("timestamp = " + str(timestamp))
                 #print("=?= time.time() = " + str(time.time()))
                 #timestamp = datetime.fromisoformat(d['timeRequested']).timestamp() # from python 3.7 onwards..
                 
                 #print("timestamp = " + str(timestamp))
                 #print("timestamp type = " + str(type(timestamp)))
-                print("data_mute_end_time type = " + str(type( self.adapter.previously_found[self._id]['data_mute_end_time'] )))
-                print("last_data_mute_request_time = " + str(type( self.adapter.previously_found[self._id]['last_data_mute_request_time'] )))
+                if self.adapter.DEBUG:
+                    print("data_mute_end_time type = " + str(type( self.adapter.previously_found[self._id]['data_mute_end_time'] )))
+                if self.adapter.DEBUG:
+                    print("last_data_mute_request_time = " + str(type( self.adapter.previously_found[self._id]['last_data_mute_request_time'] )))
                 end_time_delta = timestamp - self.adapter.previously_found[self._id]['data_mute_end_time']
                 request_time_delta = timestamp - self.adapter.previously_found[self._id]['last_data_mute_request_time']
             
                 #print("end_time_delta = " + str(end_time_delta))
                 #print("request_time_delta = " + str(request_time_delta))
 
-                print("self.adapter.previously_found[self._id]['data_mute_end_time'] = " + str(self.adapter.previously_found[self._id]['data_mute_end_time']))
+                if self.adapter.DEBUG:
+                    print("self.adapter.previously_found[self._id]['data_mute_end_time'] = " + str(self.adapter.previously_found[self._id]['data_mute_end_time']))
                 # if we are not currently already in a mute period:
                 if timestamp > self.adapter.previously_found[self._id]['data_mute_end_time']:
-                    print("current time is beyond last known mute period. Setting to one hour from now.")
+                    if self.adapter.DEBUG:
+                        print("current time is beyond last known mute period. Setting to one hour from now.")
                     self.adapter.previously_found[self._id]['data_mute_end_time'] = timestamp + 3600 # add one hour from now
                 else:
-                    print("already in mute period, adding one hour")
+                    if self.adapter.DEBUG:
+                        print("already in mute period, adding one hour")
                     self.adapter.previously_found[self._id]['data_mute_end_time'] += 3600 # otherwise add one hour to the existing mute period end time
-                    print( str(self._id) + " has a new MUTE endtime one hour longer: " + str(self.adapter.previously_found[self._id]['data_mute_end_time']) )
+                    if self.adapter.DEBUG:
+                        print( str(self._id) + " has a new MUTE endtime one hour longer: " + str(self.adapter.previously_found[self._id]['data_mute_end_time']) )
                     
                     
                 # This makes sure that you can only learn how much hours you're adding during a short time window. Without this you could figure out how many hours are already on
@@ -192,6 +204,9 @@ class PresenceDevice(Device):
         except Exception as ex:
             if self.adapter.DEBUG:
                 print("action error: " + str(ex))
+
+        # Let the controller know that the action has been dealt with
+        action.finish()
             
 
 

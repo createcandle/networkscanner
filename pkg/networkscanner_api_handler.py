@@ -134,7 +134,6 @@ class NetworkScannerAPIHandler(APIHandler):
                     
                     elif action == 'scan' or action == 'poll':
                         state = False
-                        nmap_vulners_file_exists = False
                         pairing_done = False
                         try:
                             #avahi_lines = self.adapter.get_avahi_lines()
@@ -198,7 +197,7 @@ class NetworkScannerAPIHandler(APIHandler):
                                               'busy_doing_brute_force_scan': self.adapter.busy_doing_brute_force_scan,
                                               'busy_doing_security_scan': self.adapter.busy_doing_security_scan,
                                               'script_outputs':self.adapter.script_outputs,
-                                              'nmap_vulnerability_scan_file_exists':nmap_vulners_file_exists,
+                                              'nmap_vulnerability_scan_file_exists':self.adapter.nmap_vulners_file_exists,
                                               'own_ip':self.adapter.own_ip,
                                               'own_hostname':self.adapter.own_hostname,
                                               'spotted_candle_hostnames':self.adapter.spotted_candle_hostnames,

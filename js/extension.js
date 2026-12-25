@@ -21,6 +21,7 @@
 			this.ignore_candle_controllers = false;
 			
 			this.poll_timeouts = 0;
+			this.poll_id = 0;
 			this.scan_time_delta = 0;
 			
 			this.nmap_installed = false;
@@ -37,7 +38,7 @@
 			this.previous_previously_found = null;
 			
 			this.settled_count = 0;
-			this.last_security_update_time = 0;
+			this.last_security_update_time = null;
 			this.waiting_two_minutes = null;
 			
 			//this.rescan_button_el = null;
@@ -88,6 +89,7 @@
 		
 		hide() {
 			//console.log("networkscanner hide called");
+			this.poll_id++; // stops the polling
 			try{
 				if(this.interval){
 					clearInterval(this.interval);
@@ -136,6 +138,14 @@
 				//console.error("network scannere: error, content was empty");
 				return;
 			}
+			// Only one polling loop should be running, even if this page is opened again quickly
+			this.poll_id++;
+			const my_poll_id = this.poll_id;
+
+			// Make sure everything is shown again on the fresh page
+			this.last_script_outputs = '';
+			this.previous_vulnerabilities_json = '';
+			this.last_security_update_time = null;
 			this.view.innerHTML = this.content;
 			
 			this.showing_details_for = [];
@@ -153,7 +163,7 @@
                 //this.scan();
 				const music = new Audio('/extensions/networkscanner/audio/ping.mp3');
 				music.loop = false;
-				music.play();
+				music.play().catch(() => {}); // the sound is optional
 				
 				this.previously_available_ips = null;
 				this.previous_previously_found = null;
@@ -167,7 +177,7 @@
                 //this.scan();
 				const music = new Audio('/extensions/networkscanner/audio/ping.mp3');
 				music.loop = false;
-				music.play();
+				music.play().catch(() => {}); // the sound is optional
 			});
             
 			
@@ -249,15 +259,15 @@
 					console.log("networkscanner debug: this.things is now: ", this.things);
 				}
 				setTimeout(() => {
-					this.poll();
+					this.poll(my_poll_id);
 				},100);
 			})
 			.catch((err) => {
 				if(this.debug){
-					onsole.error("networkscanner debug: show: caught error getting list of things from window.API: ", err);
+					console.error("networkscanner debug: show: caught error getting list of things from window.API: ", err);
 				}
 				setTimeout(() => {
-					this.poll();
+					this.poll(my_poll_id);
 				},100);
 			})
 			
@@ -270,7 +280,10 @@
 		//  POLL
 		//
 		
-		poll(){
+		poll(my_poll_id=this.poll_id){
+			if(my_poll_id != this.poll_id){
+				return
+			}
 			if(this.debug){
 				console.log("networkscanner debug: in poll");
 			}
@@ -281,6 +294,9 @@
 
 	        ).then((body) => {
                 
+				if(my_poll_id != this.poll_id){
+					return
+				}
 				this.parse_api_response(body);
 				this.poll_timeouts = 0;
 				
@@ -293,7 +309,10 @@
 					this.poll_timeouts++;
 				}
 				else{
-					document.getElementById('extension-networkscanner-overview-list').innerHTML = "<div id=\"extension-networkscanner-lost-connection-message\" class=\"extension-networkscanner-area\"><h2>Connection error</h2><p>Could not get latest data from the controller. Perhaps it's rebooting?</p></div>";
+					const overview_list_el = document.getElementById('extension-networkscanner-overview-list');
+					if(overview_list_el){
+						overview_list_el.innerHTML = "<div id=\"extension-networkscanner-lost-connection-message\" class=\"extension-networkscanner-area\"><h2>Connection error</h2><p>Could not get latest data from the controller. Perhaps it's rebooting?</p></div>";
+					}
 					this.available_ips = {};
 					this.previously_found = {};
 					this.avahi_lines = [];
@@ -302,8 +321,8 @@
 	        })
 			.then(() => {
 	            setTimeout(() => {
-					if(window.location.href.endsWith(`/extensions/${this.id}`)){
-						this.poll();
+					if(my_poll_id == this.poll_id && window.location.href.endsWith(`/extensions/${this.id}`)){
+						this.poll(my_poll_id);
 					}
 					else{
 						if(this.debug){
@@ -341,7 +360,9 @@
 			if(!this.scanning_progress_bar_el){
 				this.scanning_progress_bar_el = this.view.querySelector('#extension-networkscanner-scanning-progress-bar');
 			}
-			this.scanning_progress_bar_el.style.width = '0%';
+			if(this.scanning_progress_bar_el){
+				this.scanning_progress_bar_el.style.width = '0%';
+			}
 			
 			//document.getElementById('extension-networkscanner-rescan-button').style.display = 'none';
 			
@@ -351,6 +372,9 @@
 				if(this.debug){
 					console.log("networkscanner debug: start scan: this.things is now: ", this.things);
 				}
+			})
+			.catch((err) => {
+				console.error("networkscanner: could not get the list of things: ", err);
 			})
 			
 	        window.API.postJson(
@@ -374,7 +398,10 @@
 					this.previous_previously_found = null;
 					this.avahi_lines = [];
 					
-					document.getElementById('extension-networkscanner-overview-list').innerHTML = '';
+					const overview_list_el = document.getElementById('extension-networkscanner-overview-list');
+					if(overview_list_el){
+						overview_list_el.innerHTML = '';
+					}
 	                
 				}
 				else{
@@ -391,7 +418,10 @@
 	        }).catch((err) => {
 	  			console.error("network scanner: caught error requesting scan: ", err);
 				//document.getElementById('extension-networkscanner-busy-scanning').style.display = 'none';
-				document.getElementById('extension-networkscanner-overview-list').innerHTML = '<h2>Error</h2><p>A (connection) error occured</p>';
+				const overview_list_el = document.getElementById('extension-networkscanner-overview-list');
+				if(overview_list_el){
+					overview_list_el.innerHTML = '<h2>Error</h2><p>A (connection) error occured</p>';
+				}
 	        });	
 			
 		}
@@ -456,7 +486,7 @@
 				//this.regenerate_items();
 			}
 			
-			if(typeof body.own_ip == 'string'){
+			if(typeof body.own_ip == 'string' || Array.isArray(body.own_ip)){
 				this.own_ip = body.own_ip;
 			}
 			
@@ -468,7 +498,7 @@
 			}
 			
 			if(typeof body.waiting_two_minutes == 'boolean' && this.waiting_two_minutes == null){
-				const waiting_two_minutes_hint_el = this.view.querySelector('extension-networkscanner-waiting-two-minutes-message');
+				const waiting_two_minutes_hint_el = this.view.querySelector('#extension-networkscanner-waiting-two-minutes-message');
 				if(waiting_two_minutes_hint_el){
 					if(body.waiting_two_minutes == true){
 						waiting_two_minutes_hint_el.classList.remove('extension-networkscanner-hidden');
@@ -481,11 +511,11 @@
 			}
 			
 			if(typeof body.controller_start_time == 'number' && this.waiting_two_minutes == null){
-				const waiting_two_minutes_countdown_el = this.view.querySelector('extension-networkscanner-waiting-two-minutes-countdown');
+				const waiting_two_minutes_countdown_el = this.view.querySelector('#extension-networkscanner-waiting-two-minutes-countdown');
 				if(waiting_two_minutes_countdown_el){
 					const elapsed_time_since_boot = (Date.now()/1000) - body.controller_start_time;
 					if(elapsed_time_since_boot > 0 && elapsed_time_since_boot < 120){
-						waiting_two_minutes_countdown_el.textContent = Math.floor(elapsed_time_since_boot) + ' seconds remaining';
+						waiting_two_minutes_countdown_el.textContent = Math.ceil(120 - elapsed_time_since_boot) + ' seconds remaining';
 					}
 				}
 			}
@@ -691,9 +721,8 @@
 				
 				function stripHtml(html)
 				{
-				   let tmp = document.createElement("DIV");
-				   tmp.innerHTML = html;
-				   return tmp.textContent || tmp.innerText || "";
+				   // Unlike innerHTML on an element, this doesn't load images or run code that is in the text
+				   return new DOMParser().parseFromString(String(html || ''), 'text/html').body.textContent || "";
 				}
 				
 				for (const [ip, details] of Object.entries(script_output)) {
@@ -762,8 +791,9 @@
 						//console.log("parse_security_scan_output: host down spotted, skipping: ", device_lines[0]);
 						continue
 					}
-					else if(this.validate_ip(device_lines[0])){
-						const device_ip = device_lines[0];
+					// The first line can be just an IP address, or a hostname followed by the IP address between brackets
+					else if(this.validate_ip(device_lines[0].trim().replace(/^.*\(([^()]+)\)$/,'$1'))){
+						const device_ip = device_lines[0].trim().replace(/^.*\(([^()]+)\)$/,'$1');
 						//console.log("parse_security_scan_output: first device line is a valid ip: ", device_ip);
 						
 						found_vulnerabilities[device_ip] = {};
@@ -780,7 +810,7 @@
 								if(lines[0].indexOf('cpe:') != -1){
 									vulnerable_service_parts = lines[0].split(':');
 								}
-								else if(lines[1].indexOf('cpe:') != -1){
+								else if(lines.length > 1 && lines[1].indexOf('cpe:') != -1){
 									vulnerable_service_parts = lines[1].split(':');
 								}
 									
@@ -863,7 +893,7 @@
 					const vulnerable_device_title_el = document.createElement('h2');
 					vulnerable_device_title_el.textContent = ip;
 					
-					if(typeof this.available_ips[ifname] != 'undefined' && typeof this.available_ips[ifname][ip] != 'undefined' && typeof this.available_ips[ifname][ip]['ip'] == 'string' && this.available_ips[ifname][ip]['ip'] == ip && typeof this.available_ips[ifname][ip]['hostname'] == 'string'){
+					if(this.available_ips && typeof this.available_ips[ifname] != 'undefined' && typeof this.available_ips[ifname][ip] != 'undefined' && typeof this.available_ips[ifname][ip]['ip'] == 'string' && this.available_ips[ifname][ip]['ip'] == ip && typeof this.available_ips[ifname][ip]['hostname'] == 'string'){
 						vulnerable_device_title_el.textContent = ip + ' - ' + this.available_ips[ifname][ip]['hostname'];
 					}
 					vulnerable_device_container_el.appendChild(vulnerable_device_title_el);
@@ -915,7 +945,9 @@
 							else{
 								vulnerability_link_el = document.createElement('a');
 								vulnerability_link_el.classList.add('text-button');
-								vulnerability_link_el.setAttribute('href', service_details['items'][ser]['url']);
+								if(String(service_details['items'][ser]['url']).startsWith('https://')){
+									vulnerability_link_el.setAttribute('href', service_details['items'][ser]['url']);
+								}
 								vulnerability_link_el.setAttribute('target', '_blank');
 								vulnerability_link_el.setAttribute('rel', 'noreferrer');
 								vulnerability_link_el.textContent = 'Details';
@@ -1066,16 +1098,24 @@
 				
 				// Generate HTML for detected devices
 				
+				// The urls can come from devices on the network, so these are not trusted
 				const create_item_link = (url,title,css_class="") => {
-					let target = '';
-					if(this.kiosk == false){
-						target = ' target="_blank"';
+					const is_web_link = /^https?:\/\//i.test(String(url));
+					const link_el = document.createElement(is_web_link ? 'a' : 'span');
+					link_el.className = ('extension-networkscanner-list-item-link ' + css_class).trim();
+					link_el.textContent = title;
+					if(is_web_link){
+						link_el.href = url;
+						link_el.rel = 'noreferrer';
+						if(this.kiosk == false){
+							link_el.target = '_blank';
+						}
 					}
-					return '<a href="' + url + '" class="extension-networkscanner-list-item-link ' + css_class + '" rel="noreferer" ' + target + '>' + title + '</a>';
+					return link_el;
 				}
 				
 				
-				const info_tags = ['Google','Apple','Amazon','TP-Link','Asus','D-Link','Cisco','Belkin','Draytek','Edimax','Linksys','Netgear','GL.iNet','Sitecom','Ubiquiti','Zyxel','Xiaomi','Tuya','Expressif','Microtik','Buffalo','Acer','Lenovo','SMC','Tenda','Trendnet','Totolink','Hootoo','Amped','Synology','AudioAccessory','Printer','BorderRouter','HomePod','Sensor','XServe','Server','Router','MacBook','Laptop','Samba','Time Machine','Homebridge','Candle','Privacy','MQTT','Airplay','Android','iPhone','Samsung','Sony','Pixel','Fairphone','Motorola','OnePlus','Oppo','Honor'];
+				const info_tags = ['Google','Apple','Amazon','TP-Link','Asus','D-Link','Cisco','Belkin','Draytek','Edimax','Linksys','Netgear','GL.iNet','Sitecom','Ubiquiti','Zyxel','Xiaomi','Tuya','Espressif','MikroTik','Buffalo','Acer','Lenovo','SMC','Tenda','Trendnet','Totolink','Hootoo','Amped','Synology','AudioAccessory','Printer','BorderRouter','HomePod','Sensor','XServe','Server','Router','MacBook','Laptop','Samba','Time Machine','Homebridge','Candle','Privacy','MQTT','Airplay','Android','iPhone','Samsung','Sony','Pixel','Fairphone','Motorola','OnePlus','Oppo','Honor'];
 				const protocol_tags = ['Airplay'];
 				
 				if(this.avahi_lines.length == 0){
@@ -1177,7 +1217,7 @@
 								avahi_parsed[device_id].ports[line_parts[8]] = {'port':line_parts[8],'protocol':line_parts[4]}
 								
 								// info parts
-								if(line_parts[9].indexOf('=' != -1)){
+								if(typeof line_parts[9] == 'string' && line_parts[9].indexOf('=') != -1){
 									let info_parts = line_parts[9].split('" "');
 									for (var k = 0; k < info_parts.length; k++) {
 										if(info_parts[k].startsWith('"')){info_parts[k] = info_parts[k].substr(1)}
@@ -1185,7 +1225,9 @@
 										if(this.debug){
 											//console.log("networkscaner debug: avahi --info_part (useful for tags): ", info_parts[k]);
 										}
+										// The value itself can also have = in it, for example if it's a url
 										let info_key_val = info_parts[k].split('=');
+										info_key_val = [info_key_val[0], info_key_val.slice(1).join('=')];
 										if(info_key_val[1] && info_key_val[1].length){
 											avahi_parsed[device_id]['info'][info_key_val[0]] = info_key_val[1];
 											if(info_key_val[0] == 'admin_url'){
@@ -1225,7 +1267,7 @@
 								
 								// tags extracted from network protocol
 								for (var m = 0; m < protocol_tags.length; m++) {
-									if(line_parts[4].indexOf(protocol_tags[m]) != -1){
+									if(line_parts[4].toLowerCase().indexOf(protocol_tags[m].toLowerCase()) != -1){
 										if(avahi_parsed[device_id].tags.indexOf(protocol_tags[m]) == -1){
 											avahi_parsed[device_id].tags.push(protocol_tags[m]);
 										}
@@ -1413,7 +1455,7 @@
 								if(this.kiosk == false){
 									name_link_el.setAttribute('href', 'http://' + device.hostname );
 									name_link_el.target='_blank';
-									name_link_el.rel='norefferer';
+									name_link_el.rel='noreferrer';
 								}
 								item_top_el.appendChild(name_link_el);
 								if(typeof device.ip == 'string' && device.ip.indexOf('.') != -1 && link_url != device.ip){
@@ -1424,7 +1466,7 @@
 										ip4_el = document.createElement("a");
 										ip4_el.href = 'http://' + device.ip;
 										ip4_el.target='_blank';
-										ip4_el.rel='norefferer';
+										ip4_el.rel='noreferrer';
 									}
 									ip4_el.classList.add('extension-networkscanner-list-item-ip4');
 									ip4_el.innerText = device.ip;
@@ -1439,7 +1481,7 @@
 									name_link_el.appendChild(name_el);
 									name_link_el.setAttribute('href', 'http://' + device.ip );
 									name_link_el.target='_blank';
-									name_link_el.rel='norefferer';
+									name_link_el.rel='noreferrer';
 									item_top_el.appendChild(name_link_el);
 								}
 								else{
@@ -1507,7 +1549,7 @@
 											else if(['mac','ip','hostname'].indexOf(current_key) != -1){
 												// don't even think about adding these if they are somehow missing
 											}
-											else if(typeof device[current_key] == 'undefined' || (typeof device[current_key] == 'string' && typeof this.avahi_parsed[avahi_keys[k]][current_key] == 'string' && device[current_key].toLowerCase().indexOf('candle') == -1 && this.avahi_parsed[avahi_keys[k]][current_key].toLowerCase.indexOf('candle') != -1)){
+											else if(typeof device[current_key] == 'undefined' || (typeof device[current_key] == 'string' && typeof this.avahi_parsed[avahi_keys[k]][current_key] == 'string' && device[current_key].toLowerCase().indexOf('candle') == -1 && this.avahi_parsed[avahi_keys[k]][current_key].toLowerCase().indexOf('candle') != -1)){
 												if(this.debug){
 													//console.log("networkscanner debug: copying avahi current_key to device: -->" + current_key + "<--", this.avahi_parsed[avahi_keys[k]][current_key]);
 												}
@@ -1539,7 +1581,7 @@
 										ip6_el = document.createElement('a')
 										ip6_el.href = 'http://[' + ip6_address + ']';
 										ip6_el.target='_blank';
-										ip6_el.rel='norefferer';
+										ip6_el.rel='noreferrer';
 									}
 									ip6_el.classList.add('extension-networkscanner-list-item-ip6');
 									ip6_el.textContent = ip6_address;
@@ -1561,6 +1603,10 @@
 								item_top_el.appendChild(mac_el);
 							}
 							
+							// The controller keeps track of this for things
+							if(typeof device.previous_mac_addresses == 'undefined' && typeof device.thing_id == 'string' && this.previously_found && this.previously_found[device.thing_id]){
+								device.previous_mac_addresses = this.previously_found[device.thing_id].previous_mac_addresses;
+							}
 							if(typeof device.previous_mac_addresses != 'undefined' && Array.isArray(device.previous_mac_addresses) && device.previous_mac_addresses.length > 0){
 								if(this.debug){
 									console.log("networkscanner debug: device.previous_mac_addresses.length: ", device.previous_mac_addresses.length);
@@ -1574,7 +1620,7 @@
 									for(let pmc = 0; pmc < device.previous_mac_addresses.length; pmc++){
 										let mac_changes_item_el = document.createElement("div");
 										const mac_timestamp_change_date = new Date(device.previous_mac_addresses[pmc]['change_detection_timestamp'] * 1000)
-										mac_changes_line = device.previous_mac_addresses[pmc]['mac'] + ' on ' + mac_timestamp_change_date.toString();
+										mac_changes_item_el.textContent = device.previous_mac_addresses[pmc]['mac'] + ' on ' + mac_timestamp_change_date.toString();
 										mac_changes_el.appendChild(mac_changes_item_el);
 									}
 								})
@@ -1650,7 +1696,7 @@
 								}
 								//console.log("improved avahi device tags: ", device.tags);
 							}
-							if(device.tags.indexOf('Candle') != -1 && device.tags.indexOf('candle') != -1 && typeof device.candle == 'boolean' && device.candle == true){
+							if(device.tags.indexOf('Candle') == -1 && device.tags.indexOf('candle') == -1 && typeof device.candle == 'boolean' && device.candle == true){
 								device.tags.push('Candle');
 							}
 							
@@ -1687,7 +1733,7 @@
 									icon_el.classList.add('extension-networkscanner-list-item-background-icon-server');
 									item_top_el.appendChild(icon_el);
 								}
-								else if(device.tags.indexOf('Router') != -1 || device.tags.indexOf('IPv6 Router') != -1 || (device.tags.indexOf('Web server') != -1 && device.tags.indexOf('DNS server') != -1 && device.ip.endsWith('.1')) ){
+								else if(device.tags.indexOf('Router') != -1 || device.tags.indexOf('IPv6 Router') != -1 || (device.tags.indexOf('Web server') != -1 && device.tags.indexOf('DNS server') != -1 && typeof device.ip == 'string' && device.ip.endsWith('.1')) ){
 									icon_el.classList.add('extension-networkscanner-list-item-background-icon-router');
 									item_top_el.appendChild(icon_el);
 								}
@@ -1703,7 +1749,7 @@
 									if(device.tags[k] == 'Google' || device.tags[k] == 'Amazon' || device.tags[k] == 'Facebook'){
 										tag_el.classList.add('extension-networkscanner-list-item-tag-danger');
 									}
-									if(device.tags[k] == 'SSH Server'){
+									if(device.tags[k] == 'SSH server'){
 										tag_el.classList.add('extension-networkscanner-list-item-tag-warning');
 									}
 									tag_el.innerText = device.tags[k];
@@ -1781,18 +1827,23 @@
 										if(this.debug){
 											console.warn('networkscanner debug: track_thing response body: ', body);
 										}
+										if(!body.state){
+											add_thing_button_el.style.display = '';
+											alert("Sorry, could not start tracking this device");
+										}
 										
 							        }).catch((err) => {
 							  			if(this.debug){
 											console.error("networkscanner debug: caught error calling track_thing: ", err);
 										}
+										add_thing_button_el.style.display = '';
 							        });
 								})
 								item_bottom_el.appendChild(add_thing_button_el);
 							}
 							
 					
-							if(typeof device.secure_admin_url == 'string'){
+							if(device.secure_admin_url || device.secure_admin_port || device.admin_url || device.admin_port){
 								// Admin URL
 								let admin_url = null;
 								if(device.secure_admin_url){
@@ -1828,7 +1879,7 @@
 								if(admin_url){
 									let admin_el = document.createElement("div");
 									admin_el.classList.add('extension-networkscanner-list-item-admin-link');
-									admin_el.innerHTML = create_item_link(admin_url,'Administration','text-button');
+									admin_el.appendChild(create_item_link(admin_url,'Administration','text-button'));
 									item_bottom_el.appendChild(admin_el);
 								}
 							}
@@ -1855,7 +1906,7 @@
 								security_container_el.classList.add('extension-networkscanner-fade-while-security-scanning');
 								
 								if(typeof this.script_outputs[my_ip4] != 'undefined'){
-									if(this.script_outputs[my_ip4] == 'Running scan...'){
+									if(this.script_outputs[my_ip4].output == 'Running scan...'){
 										security_container_el.classList.add('extension-networkscanner-waiting-for-output');
 									}
 								}
@@ -1990,6 +2041,9 @@
 										console.log("networkscanner debug: my_ip4: ", my_ip4);
 									}
 									
+									if(security_select_el.value == ''){
+										return // not a scan
+									}
 									if(this.run_nmap_script(security_select_el.value, my_ifname, my_ip4)){
 										security_container_el.classList.add('extension-networkscanner-waiting-for-output');
 										security_container_output_el.innerHTML = '<div class="extension-networkscanner-spinner"><div></div><div></div><div></div><div></div></div>';
@@ -2075,7 +2129,7 @@
 									for (var p = 0; p < device.urls.length; p++) {
 										let link_el = document.createElement("li");
 										link_el.classList.add('extension-networkscanner-list-item-link');
-										link_el.innerHTML = create_item_link(device.urls[p],device.urls[p]);
+										link_el.appendChild(create_item_link(device.urls[p],device.urls[p]));
 										links_container_el.appendChild(link_el);
 									}
 									details_container_el.appendChild(links_container_el);
@@ -2154,7 +2208,7 @@
 											port_nr_el.innerText = port;
 											port_nr_el.href = 'http://' + device.local_url + ':' + port;
 											port_nr_el.target='_blank';
-											port_nr_el.rel='norefferer';
+											port_nr_el.rel='noreferrer';
 											port_el.appendChild(port_nr_el);
 										}
 										else{
@@ -2304,24 +2358,28 @@
 							missing_item_el.classList.add('extension-networkscanner-list-item');
 							missing_item_el.classList.add('extension-networkscanner-missing-list-item');
 							
-							let missing_html = '';
+							// Built without innerHTML, as names of devices on the network are not trusted
+							const add_missing_item_part = (tag, text) => {
+								const part_el = document.createElement(tag);
+								part_el.textContent = text;
+								missing_item_el.appendChild(part_el);
+							};
 							if(typeof details.hostname == 'string'){
-								missing_html = missing_html + '<h4>' + details.hostname + '</h4>';
+								add_missing_item_part('h4', details.hostname);
 							}
 							if(typeof details.ip == 'string'){
-								missing_html = missing_html + '<p>' + details.ip + '</p>';
+								add_missing_item_part('p', details.ip);
 							}
 							if(typeof details.mac == 'string'){
-								missing_html = missing_html + '<p>' + details.mac + '</p>';
+								add_missing_item_part('p', details.mac);
 							}
-							
+
 							if(typeof details.candle == 'boolean' && details.candle == true){
-								missing_html = missing_html + '<p>Candle controller</p>';
+								add_missing_item_part('p', 'Candle controller');
 							}
 							else if(typeof details.mac_vendor == 'string'){
-								missing_html = missing_html + '<p>' + details.mac_vendor + '</p>';
+								add_missing_item_part('p', details.mac_vendor);
 							}
-							missing_item_el.innerHTML = missing_html;
 							missing_items_container_el.appendChild(missing_item_el);
 						}
 					}
@@ -2355,8 +2413,10 @@
 			let candle_hostnames = [];
 			
 			for (const [candle_hostname, candle_hostname_details] of Object.entries(this.spotted_candle_hostnames)) {
-				if(candle_hostname == this.own_hostname){
-					console.log("networkscanner debug: update_switch_candles_menu: skipping own hostname: ", this.own_hostname);
+				if(candle_hostname.toLowerCase().replace('.local','') == this.own_hostname.toLowerCase().replace('.local','')){
+					if(this.debug){
+						console.log("networkscanner debug: update_switch_candles_menu: skipping own hostname: ", this.own_hostname);
+					}
 					continue
 				}
 				candle_hostnames.push(candle_hostname);
@@ -2506,7 +2566,7 @@
 		//
 		
 		check_if_thing_exists(thing_id){
-			if(typeof thing_id == 'string' && thing_id.startsWith('presence-')){
+			if(Array.isArray(this.things) && typeof thing_id == 'string' && thing_id.startsWith('presence-')){
 				for(let t = 0; t < this.things.length; t++){
 					if(typeof this.things[t]['href'] == 'string' && this.things[t]['href'].endsWith('/' + thing_id)){
 						return true
@@ -2527,7 +2587,7 @@
         // Copy to clipboard
         clip(element) {
 			if(typeof element == 'string'){
-				element = this.view.querySelector('#' + element_id);
+				element = this.view.querySelector('#' + element);
 			}
 			if(element){
 	            var range = document.createRange();
@@ -2547,7 +2607,7 @@
 				return false
 			}
 			var ipformat = /^(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/;
-			return ip.match(ipformat)
+			return ipformat.test(ip)
 		}
 	
     
